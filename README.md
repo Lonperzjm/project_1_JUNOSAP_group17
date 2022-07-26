@@ -40,7 +40,7 @@ $$
 
 要求顶点的动量为 1 MeV，考虑到 Birks 定律不是考察重点，可以认为每个顶点产生约 10000 个光子。这些光子实际上经过[非齐次泊松过程](https://en.wikipedia.org/wiki/Poisson_point_process)采样得到，这个泊松过程的期望可以认为
 $$
-t_l\propto \exp{\left(\frac{t}{\tau_d}\right)}\left(1-\exp{\left(\frac{t}{\tau_r}\right)}\right)
+t_l\propto \exp{\left(-\frac{t}{\tau_d}\right)}\left(1-\exp{\left(-\frac{t}{\tau_r}\right)}\right)
 $$
 其中 $\tau_d$ 与 $\tau_r$ 为两个待定常数，你可以分别取 10ns 和 5ns。这是一个双指数函数。应当注意到这个函数在 $[0,\infty)$ 上的积分应为 10000，请自行计算归一化系数。这些光子的发射方向应当是**随机**的。
 
