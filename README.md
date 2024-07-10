@@ -64,7 +64,7 @@ $$
 
 | Probe 示意图               |
 | -------------------------- |
-| ![Probe](images/probe.jpg) |
+| ![Probe](images/probe_new.png) |
 
 一个小提示：Probe 函数的图像与你是否考虑反射无关，仅与模拟输出数据有关。因此即使你不考虑反射，也能拿这画图的10分。
 
@@ -105,6 +105,7 @@ $ sudo apt install python3-tqdm
 模拟输出文件为 `data.h5`，该文件名在命令行中指定。其格式为：
 
 `ParticleTruth` 表
+
 | 名称      | 说明         | 类型    |
 | --------- | ------------ | ------- |
 | `EventID` | 事件编号     | `'<i4'` |
@@ -114,6 +115,7 @@ $ sudo apt install python3-tqdm
 | `p`       | 顶点动量/MeV | `'<f8'` |
 
 `PETruth` 表
+
 | 名称        | 说明           | 类型    |
 | ----------- | -------------- | ------- |
 | `EventID`   | 事件编号       | `'<i4'` |
@@ -129,14 +131,28 @@ opt["ParticleTruth"]["x"] = x
 opt["PETruth"]["EventID"] = event_id_pe
 
 # 正确代码——创建 dataset
-truth = opt.create_dataset("ParticleTruth", (4000,), dtype=[("EventID", "<i4"), ("x", "<f8"), ("y", "<f8"), ("z", "<f8"), ("p", "<f8")])
+truth = opt.create_dataset("ParticleTruth", (4000,), 
+                           dtype=[("EventID", "<i4"),
+                                  ("x", "<f8"), 
+                                  ("y", "<f8"), 
+                                  ("z", "<f8"), 
+                                  ("p", "<f8")])
 truth["EventID"] = event_id
 truth["x"] = x
-pe_truth = opt.create_dataset("PETruth", (pe_count,), dtype=[("EventID", "<i4"), ("ChannelID", "<i4"), ("PETime", "<f8")])
+pe_truth = opt.create_dataset("PETruth", 
+                              (pe_count,), 
+                              dtype=[("EventID", "<i4"), 
+                                     ("ChannelID", "<i4"), 
+                                     ("PETime", "<f8")])
 pe_truth["EventID"] = event_id_pe
 
 # 正确代码——使用结构化数组
-truth_arr = np.zeros(4000, dtype=[("EventID", "<i4"), ("x", "<f8"), ("y", "<f8"), ("z", "<f8"), ("p", "<f8")])
+truth_arr = np.zeros(4000, 
+                     dtype=[("EventID", "<i4"), 
+                            ("x", "<f8"), 
+                            ("y", "<f8"),
+                            ("z", "<f8"), 
+                            ("p", "<f8")])
 truth_arr["EventID"] = event_id
 truth_arr["x"] = x
 opt.create_dataset("ParticleTruth", data=truth_arr)
@@ -161,6 +177,7 @@ opt.create_dataset("ParticleTruth", data=truth_arr)
 几何文件，其格式为：
 
 `Geometry` 表
+
 | 名称        | 说明                     | 类型    |
 | ----------- | ------------------------ | ------- |
 | `ChannelID` | PMT 编号                 | `'<u4'` |
