@@ -24,28 +24,87 @@ class Drawer:
         z = self.simtruth['z']
         
         radii = np.sqrt(x**2 + y**2 + z**2)
+        max_radius = 17700  # mm
         
-        # 创建径向bins
-        max_radius = 17700  # mm, 液闪球半径
-        n_bins = 60  # 减少bins数量以减少统计涨落
-        bin_edges = np.linspace(0, max_radius, n_bins + 1)
-        bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2
+        # 使用log2分布创建等体积bins
+        def create_log2_equal_volume_bins(max_radius, n_bins):
+            """使用log2分布创建等体积bins"""
+            total_volume = (4/3) * np.pi * max_radius**3
+            target_volume = total_volume / n_bins
+            
+            bins = [0]
+            
+            # 第一个bin：球体
+            r1 = (3 * target_volume / (4 * np.pi)) ** (1/3)
+            bins.append(r1)
+            
+            # 后续bins：使用log2分布
+            log2_start = np.log2(r1)
+            log2_end = np.log2(max_radius)
+            
+            # 计算log2空间中的step，使得体积相等
+            remaining_volume = total_volume - target_volume
+            remaining_bins = n_bins - 1
+            
+            current_r = r1
+            for i in range(remaining_bins):
+                # 计算下一个半径，使得球壳体积等于target_volume
+                next_r_cubed = current_r**3 + 3 * target_volume / (4 * np.pi)
+                next_r = next_r_cubed ** (1/3)
+                
+                if next_r > max_radius:
+                    next_r = max_radius
+                
+                bins.append(next_r)
+                current_r = next_r
+                
+                if next_r >= max_radius:
+                    break
+            
+            return np.array(bins)
         
-        # 计算每个bin的体积
-        volumes = (4/3) * np.pi * (bin_edges[1:]**3 - bin_edges[:-1]**3)
+        n_bins = 40
+        bin_edges = create_log2_equal_volume_bins(max_radius, n_bins)
         
-        # 统计每个bin中的顶点数
+        # 计算bin中心和体积
+        bin_centers = []
+        volumes = []
+        
+        for i in range(len(bin_edges) - 1):
+            r1, r2 = bin_edges[i], bin_edges[i + 1]
+            
+            if r1 == 0:
+                # 球体
+                center = r2 * 0.75  # 球体的体积加权平均半径
+                volume = (4/3) * np.pi * r2**3
+            else:
+                # 球壳的体积加权平均半径
+                center = ((r2**4 - r1**4) / (r2**3 - r1**3) * 3/4)
+                volume = (4/3) * np.pi * (r2**3 - r1**3)
+            
+            bin_centers.append(center)
+            volumes.append(volume)
+        
+        bin_centers = np.array(bin_centers)
+        volumes = np.array(volumes)
+        
+        # 统计和绘图
         counts, _ = np.histogram(radii, bins=bin_edges)
-        
-        # 计算数体积密度
         densities = counts / volumes
         
-        # 绘图
-        ax.plot(bin_centers, densities, 'b-', linewidth=2)
+        # 绘图，使用log尺度以更好显示
+        ax.plot(bin_centers, densities, 'b-', linewidth=2, marker='o', markersize=4)
         ax.set_xlabel('Radius (mm)')
         ax.set_ylabel('Number Volume Density (1/mm³)')
         ax.set_title('Vertex Number Volume Density vs Radius')
         ax.grid(True, alpha=0.3)
+        
+        # 统计信息
+        avg_volume = np.mean(volumes)
+        volume_std = np.std(volumes)
+        ax.text(0.7, 0.8, f'Bins: {len(bin_centers)}\nAvg volume: {avg_volume:.2e}\nStd: {volume_std:.2e}',
+                transform=ax.transAxes, 
+                bbox=dict(boxstyle="round", facecolor='white', alpha=0.8))
 
     def draw_pe_hit_time(self, fig, ax):
         """绘制PE击中时间的直方图"""
