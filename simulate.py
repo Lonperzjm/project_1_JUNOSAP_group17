@@ -3,13 +3,6 @@ import numpy as np
 import h5py as h5
 from tqdm import tqdm
 
-# 处理命令行
-parser = argparse.ArgumentParser()
-parser.add_argument("-n", dest="n", type=int, help="Number of events")
-parser.add_argument("-g", "--geo", dest="geo", type=str, help="Geometry file")
-parser.add_argument("-o", "--output", dest="opt", type=str, help="Output file")
-args = parser.parse_args()
-
 # 物理常数
 LIQUID_SCINT_RADIUS = 17700  # mm, 液闪球半径
 PMT_RADIUS = 19500  # mm, PMT到球心距离
@@ -19,7 +12,7 @@ LIGHT_SPEED = 2.998e2  # mm/ns, 光速
 PHOTONS_PER_VERTEX = 10000  # 每个顶点产生的光子数（按题目要求）
 PMT_DIAMETER = 508  # mm, PMT直径
 MOMENTUM_MEV = 1.0  # MeV, 顶点动量
-PMT_CHANNEL_ID = np.arange(1) # 考虑的PMT的通道ID的序列
+PMT_CHANNEL_ID = np.arange(1) # 考虑的PMT的通道ID的序列, 所有PMT：np.arange(17612)
 
 # 双指数函数参数
 TAU_D = 10.0  # ns, 衰减时间常数
@@ -105,8 +98,8 @@ def probe(vertex_pos, photon_gen=PHOTONS_PER_VERTEX, pmt_radius=PMT_RADIUS):
     """
     计算从顶点到PMT的光学过程，
     需要考虑顶点与PMT的几何关系、液闪和水的折射等
-    输入：顶点位置(r, theta)的列表，形状为(M, N, 2)
-    输出：光子从顶点位置到PMT的时长(ns)，以及顶点产生的光子到达PMT的期望数(个)，形状为(M, N, 2)
+    输入：顶点位置(r, theta)的列表，形状为(..., 2)
+    输出：光子从顶点位置到PMT的时长(ns)，以及顶点产生的光子到达PMT的期望数(个)，形状为(..., 2)
     """
     # 以下是一段用平方反比简单估计光子到达PMT的期望数的代码
     d_arr = np.sqrt(vertex_pos[..., 0]**2 + pmt_radius**2-
@@ -116,47 +109,55 @@ def probe(vertex_pos, photon_gen=PHOTONS_PER_VERTEX, pmt_radius=PMT_RADIUS):
     # TODO: 实现对PMT光学过程的计算，记得删除上面的估算代码
     return np.stack((t_arr, photon_exp), axis=2)
 
-with h5.File(args.geo, "r") as geo:
-    geometry = geo["Geometry"][PMT_CHANNEL_ID]
-    pmt_position = np.radians([geometry["theta"], geometry["phi"]]).T
+if __name__ == "__main__":
+    # 处理命令行
+    parser = argparse.ArgumentParser()
+    parser.add_argument("-n", dest="n", type=int, help="Number of events")
+    parser.add_argument("-g", "--geo", dest="geo", type=str, help="Geometry file")
+    parser.add_argument("-o", "--output", dest="opt", type=str, help="Output file")
+    args = parser.parse_args()
 
-# 输出
-with h5.File(args.opt, "w") as opt:
-    vertex_d_positions = generate_vertices(args.n)
-    events_indices = np.arange(args.n)
+    with h5.File(args.geo, "r") as geo:
+        geometry = geo["Geometry"][PMT_CHANNEL_ID]
+        pmt_position = np.radians([geometry["theta"], geometry["phi"]]).T
 
-    vertex_s_positions = frame_transform(vertex_d_positions, pmt_position)
-    optical_results = probe(vertex_s_positions)
-    geo_time, photon_expected = optical_results[..., 0], optical_results[..., 1]
-    photon_received = np.random.poisson(photon_expected)
-    photon_gen_times = sample_emission_times(photon_received.sum())
-    pe_indices = np.array(np.meshgrid(events_indices, PMT_CHANNEL_ID,
-                                      indexing='xy')).transpose(1, 2, 0)
-    pe_indices = pe_indices.reshape(-1, 2).repeat(photon_received.reshape(-1), axis=0)
-    pe_time_arr = geo_time.repeat(photon_received.reshape(-1)) + photon_gen_times
-    print("Simulation completed. Writing output file...")
+    # 输出
+    with h5.File(args.opt, "w") as opt:
+        vertex_d_positions = generate_vertices(args.n)
+        events_indices = np.arange(args.n)
 
-    # 创建ParticleTruth数据集
-    particle_data = np.zeros(args.n, dtype=[
-        ("EventID", "<i4"),
-        ("x", "<f8"),
-        ("y", "<f8"),
-        ("z", "<f8"),
-        ("p", "<f8")
-    ])
-    particle_data["EventID"] = events_indices
-    particle_data["x"], particle_data["y"], particle_data["z"] = vertex_d_positions.T
-    particle_data["p"] = MOMENTUM_MEV
-    opt.create_dataset("ParticleTruth", data=particle_data)
+        vertex_s_positions = frame_transform(vertex_d_positions, pmt_position)
+        optical_results = probe(vertex_s_positions)
+        geo_time, photon_expected = optical_results[..., 0], optical_results[..., 1]
+        photon_received = np.random.poisson(photon_expected)
+        photon_gen_times = sample_emission_times(photon_received.sum())
+        pe_indices = np.array(np.meshgrid(events_indices, PMT_CHANNEL_ID,
+                                          indexing='xy')).transpose(1, 2, 0)
+        pe_indices = pe_indices.reshape(-1, 2).repeat(photon_received.reshape(-1), axis=0)
+        pe_time_arr = geo_time.repeat(photon_received.reshape(-1)) + photon_gen_times
+        print("Simulation completed. Writing output file...")
 
-    # 创建PETruth数据集
-    pe_data = np.zeros(len(pe_time_arr), dtype=[
-        ("EventID", "<i4"),
-        ("ChannelID", "<i4"),
-        ("PETime", "<f8")
-    ])
-    pe_data["EventID"], pe_data["ChannelID"] = pe_indices.T
-    pe_data["PETime"] = pe_time_arr
-    opt.create_dataset("PETruth", data=pe_data)
+        # 创建ParticleTruth数据集
+        particle_data = np.zeros(args.n, dtype=[
+            ("EventID", "<i4"),
+            ("x", "<f8"),
+            ("y", "<f8"),
+            ("z", "<f8"),
+            ("p", "<f8")
+        ])
+        particle_data["EventID"] = events_indices
+        particle_data["x"], particle_data["y"], particle_data["z"] = vertex_d_positions.T
+        particle_data["p"] = MOMENTUM_MEV
+        opt.create_dataset("ParticleTruth", data=particle_data)
 
-    print(f"Wrote {len(particle_data)} particle events and {len(pe_data)} PE hits")
+        # 创建PETruth数据集
+        pe_data = np.zeros(len(pe_time_arr), dtype=[
+            ("EventID", "<i4"),
+            ("ChannelID", "<i4"),
+            ("PETime", "<f8")
+        ])
+        pe_data["EventID"], pe_data["ChannelID"] = pe_indices.T
+        pe_data["PETime"] = pe_time_arr
+        opt.create_dataset("PETruth", data=pe_data)
+
+        print(f"Wrote {len(particle_data)} particle events and {len(pe_data)} PE hits")
