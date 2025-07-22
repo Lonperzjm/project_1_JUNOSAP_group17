@@ -161,3 +161,63 @@ if __name__ == "__main__":
         opt.create_dataset("PETruth", data=pe_data)
 
         print(f"Wrote {len(particle_data)} particle events and {len(pe_data)} PE hits")
+
+## 多次反射光学模拟
+def is_pmt_hit(origin, direction, pmt_position, radius=PMT_DIAMETER/2):
+    rel = origin - pmt_position
+    b = 2 * np.dot(direction, rel)
+    c = np.dot(rel, rel) - radius ** 2
+    return b**2 - 4 * c >= 0
+
+def refract_or_reflect(incident, normal, n1, n2):
+    cos_i = -np.dot(incident, normal)
+    sin_t2 = (n1 / n2)**2 * (1 - cos_i**2)
+    if sin_t2 > 1:
+        return None  # 全反射
+    cos_t = np.sqrt(1 - sin_t2)
+    return (n1 / n2) * incident + (n1 / n2 * cos_i - cos_t) * normal
+
+def trace_ray(vertex, direction, pmt_positions, n_max_reflect=3):
+    pos = vertex.copy()
+    dir_vec = direction / np.linalg.norm(direction)
+    medium = "LS"
+    n_current = LS_REFRACTIVE_INDEX
+    total_dist = 0
+
+    for _ in range(n_max_reflect):
+        if medium == "LS":
+            radius = LIQUID_SCINT_RADIUS
+            n_next = WATER_REFRACTIVE_INDEX
+        else:
+            radius = PMT_RADIUS
+            n_next = LS_REFRACTIVE_INDEX
+
+        b = 2 * np.dot(pos, dir_vec)
+        c = np.dot(pos, pos) - radius ** 2
+        delta = b**2 - 4 * c
+        if delta < 0:
+            return None, None
+        t = (-b + np.sqrt(delta)) / 2
+        if t <= 1e-6:
+            return None, None
+
+        next_pos = pos + t * dir_vec
+        total_dist += t
+
+        for idx, pmt in enumerate(pmt_positions):
+            if is_pmt_hit(pos, dir_vec, pmt) and np.linalg.norm(pmt - pos) < t:
+                return idx, total_dist + np.linalg.norm(pmt - pos)
+
+        normal = next_pos / np.linalg.norm(next_pos)
+        refracted = refract_or_reflect(dir_vec, normal, n_current, n_next)
+        if refracted is not None:
+            dir_vec = refracted / np.linalg.norm(refracted)
+            pos = next_pos
+            medium = "WATER" if medium == "LS" else "LS"
+            n_current = n_next
+        else:
+            dir_vec = dir_vec + 2 * np.dot(-dir_vec, normal) * normal
+            dir_vec /= np.linalg.norm(dir_vec)
+            pos = next_pos
+
+    return None, None
