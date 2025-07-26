@@ -6,7 +6,8 @@ import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.colors import LogNorm
-from simulate import probe
+from simulate import LIQUID_SCINT_RADIUS
+from tqdm import tqdm
 
 # 该类在测试时会用到，请不要私自修改函数签名，后果自负
 class Drawer:
@@ -76,15 +77,48 @@ class Drawer:
 
     def draw_probe(self, fig, ax):
         """绘制Probe函数R(r,theta)的极坐标图"""
-        #pmt_radius = 19500  # mm
-        liquid_radius = 17700  # mm
-        n_bins = 1000
+        PMT_NUM = 200
+        # 读取数据
+        PMT_positions = self.geo
+        PE_data = self.petruth
+        Vertices_pos = self.simtruth
+        # 转化坐标
+        PMTs = PMT_positions[:PMT_NUM]
+        vertices_transformed = []
+        for pos in tqdm(PMTs, desc="Transforming PMT positions"):
+            channel = pos['ChannelID']
+            theta, phi = np.radians(pos['theta']), np.radians(pos['phi'])
+            x0 = LIQUID_SCINT_RADIUS * np.sin(theta) * np.cos(phi)
+            y0 = LIQUID_SCINT_RADIUS * np.sin(theta) * np.sin(phi)
+            z0 = LIQUID_SCINT_RADIUS * np.cos(theta)
+            PE_seleced = PE_data[PE_data['ChannelID'] == channel]
+            for v in Vertices_pos:
+                v_pe_num = np.sum(PE_seleced['EventID'] == v['EventID'])
+                if v_pe_num == 0:
+                    continue
+                x, y, z = v['x'], v['y'], v['z']
+                radius = np.sqrt(x**2 + y**2 + z**2)
+                theta = np.arccos((x0 * x + y0 * y + z0 * z) / (LIQUID_SCINT_RADIUS * radius))
+                vertices_transformed.append((radius, theta, v_pe_num))
+        n_bins = 50
 
-        r_values = np.linspace(0, 1, n_bins)**(1/2) * liquid_radius
+        r_values = np.linspace(0, 1, n_bins)**(1/2) * LIQUID_SCINT_RADIUS
         theta_values = np.linspace(0, 2 * np.pi, n_bins)
         R_grid, Theta_grid = np.meshgrid(r_values, theta_values, indexing='xy')
-        pe_expect = probe(np.stack((R_grid, Theta_grid), axis=2))[...,1]
-
+        pe_expect = np.zeros_like(R_grid)
+        pe_expect_count = np.zeros_like(R_grid)
+        # 计算每个点的平均PE数
+        for r, theta, pe_num in vertices_transformed:
+            # 将r和theta转换为网格索引
+            r_idx = np.digitize(r, r_values) - 1
+            theta_idx = np.digitize(theta, theta_values) - 1
+            pe_expect[theta_idx, r_idx] += pe_num
+            pe_expect[n_bins - theta_idx - 1, r_idx] += pe_num
+            pe_expect_count[theta_idx, r_idx] += 1
+            pe_expect_count[n_bins - theta_idx - 1, r_idx] += 1
+        # 计算平均值
+        pe_expect_count[pe_expect_count == 0] = 1
+        pe_expect /= pe_expect_count
         # 为0值设置一个特殊的小值，用于在图中显示
         nonzero_mask = pe_expect > 0
         min_nonzero = np.min(pe_expect[nonzero_mask])
@@ -107,12 +141,12 @@ class Drawer:
 
         # 添加半圆虚线
         theta_semicircle = np.linspace(0, np.pi, 100)  # 半圆角度
-        r_semicircle = np.full_like(theta_semicircle, liquid_radius * 0.4)
+        r_semicircle = np.full_like(theta_semicircle, LIQUID_SCINT_RADIUS * 0.4)
         ax.plot(theta_semicircle, r_semicircle, 'k--', linewidth=2, alpha=0.7)
 
         # 添加径向线
         theta_radial = np.pi * 3 / 4  # 135度角
-        r_radial = np.linspace(0, liquid_radius, 100)
+        r_radial = np.linspace(0, LIQUID_SCINT_RADIUS, 100)
         theta_radial_array = np.full_like(r_radial, theta_radial)
         ax.plot(theta_radial_array, r_radial, 'k:', linewidth=2, alpha=0.7)
 

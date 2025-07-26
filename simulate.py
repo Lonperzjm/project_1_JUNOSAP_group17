@@ -23,32 +23,20 @@ def sample_emission_times(photon_count):
     光子发射时间采样，服从双指数分布：
     P(t) ∝ exp(-t/τ_d) * (1 - exp(-t/τ_r))
     一共产生phothon_count个光子的发射时间，返回一个长度为phothon_count的数组
-    这里使用接受-拒绝采样方法，sigma是一个参数，用于控制采样池的大小，通常取3
-    这个方法在photon_count大于e7的时候效率不如逆变换采样法，详情查看how_to_calc.ipynb
+    使用逆变换采样法从双指数分布中采样光子发射时间
+    通过数值计算估计双指数分布的CDF
     """
-    sigma = 3
     rng = np.random.default_rng()
-    accept_prob = TAU_D / (TAU_D + TAU_R)  # 接受概率，计算过程在下一个代码框
-    t_values = np.array([])
-    while len(t_values) < photon_count:
-        need_size = photon_count - len(t_values)
-        pool_size = int((need_size + sigma * (need_size * (1 - accept_prob))**0.5) /
-                        accept_prob) + 1
-        # 从指数分布中采样
-        t_samples = rng.exponential(TAU_D, pool_size)
-        # 接受-拒绝采样
-        u_samples = rng.uniform(0, 1, pool_size)
-        accept_prob_arr = np.exp(-t_samples / TAU_R)
-        accepted_samples = t_samples[u_samples < accept_prob_arr]
-        if len(t_values) == 0:
-            t_values = accepted_samples
-        else:
-            t_values = np.concatenate((t_values, accepted_samples))
-    if len(t_values) > photon_count:
-        t_values = t_values[:photon_count]
-    return t_values
+    t_max = 15 * TAU_D
+    t_values = np.linspace(0, t_max, 10000)
+    pdf_values = np.exp(-t_values/TAU_D) * (1 - np.exp(-t_values/TAU_R))
+    pdf_values = pdf_values / np.trapz(pdf_values, t_values)
+    cdf_values = np.cumsum(pdf_values) * np.diff(t_values)[0]
+    cdf_values = cdf_values / cdf_values[-1]
+    u_samples = rng.uniform(0, 1, photon_count)
+    return np.interp(u_samples, cdf_values, t_values)
 
-def generate_vertices(events_count):
+def generate_events(events_count):
     """
     在液闪球内生成数体积密度均匀的顶点
     产生events_count个顶点位置(x,y,z)，返回一个形状为(evnets_count, 3)的数组
@@ -59,55 +47,84 @@ def generate_vertices(events_count):
     rng = np.random.default_rng()
     accept_prob = np.pi / 6 # 球体积与立方体体积的比值（生成的顶点在球内的概率）
     vertices = np.array([])
-    while len(vertices) < events_count:
-        need_size = events_count - len(vertices)
-        pool_size = int((need_size + sigma * (need_size * (1 - accept_prob)) ** 0.5) / accept_prob) + 1
-        x, y, z = rng.uniform(-LIQUID_SCINT_RADIUS, LIQUID_SCINT_RADIUS, (3,pool_size))
+    particle_data = np.zeros(events_count, dtype=[
+        ("EventID", "<i4"),
+        ("x", "<f8"),
+        ("y", "<f8"),
+        ("z", "<f8"),
+        ("p", "<f8")
+        ])
+    size = 0
+    particle_data["p"] = MOMENTUM_MEV
+    while size < events_count:
+        need_size = events_count - size
+        pool_size = int((need_size + sigma * (need_size * (1 - accept_prob)) ** 0.5) /
+                        accept_prob) + 1
+        x, y, z = rng.uniform(-LIQUID_SCINT_RADIUS, LIQUID_SCINT_RADIUS, (3, pool_size))
         r = np.sqrt(x**2 + y**2 + z**2)
         mask = r <= LIQUID_SCINT_RADIUS
-        acep_coord = np.column_stack((x[mask], y[mask], z[mask]))
-        if len(vertices) == 0:
-            vertices = acep_coord
+        accept_size = np.sum(mask)
+        if size + accept_size > events_count:
+            particle_data["EventID"][size:] = np.arange(size, events_count)
+            particle_data["x"][size:] = x[mask][:events_count - size]
+            particle_data["y"][size:] = y[mask][:events_count - size]
+            particle_data["z"][size:] = z[mask][:events_count - size]
+            break
         else:
-            vertices = np.vstack((vertices, acep_coord))
-    if len(vertices) > events_count:
-        vertices = vertices[:events_count]
-    return np.array(vertices)
+            particle_data["EventID"][size:size + accept_size] = np.arange(size, size + accept_size)
+            particle_data["x"][size:size + accept_size] = x[mask]
+            particle_data["y"][size:size + accept_size] = y[mask]
+            particle_data["z"][size:size + accept_size] = z[mask]
+            size += accept_size
+    return particle_data
 
-def frame_transform(vertex_d_pos, pmt_pos):
+def generate_emission_from_vertices(vertices, photon_gen=PHOTONS_PER_VERTEX):
     """
-    将顶点的坐标从笛卡尔坐标系转化为以pmt为极轴的球坐标，方便光学计算
-    输入：顶点位置(x, y, z)的列表，形状为(N, 3); pmt位置(theta, phi)或其列表，形状为(M, 2)
-    输出：顶点位置(r, theta)的列表，形状为(M, N, 2)
+    从顶点位置生成光子
+    输入：顶点位置的列表，长度为顶点数，每个顶点的数据为(EventID:int, x:float, y:float, z:float, p:float)
+    输出：光子数据列表，长度为光子数，
+    每个光子的数据结构为(EventID:int, Time:float, x:float, y:float, z:float, xd:float, yd:float, zd:float)
+    其中x, y, z为光子目前的位置，xd, yd, zd为光子的方向向量。
     """
-    # 实现笛卡尔坐标到球坐标的转换
-    r_arr = np.linalg.norm(vertex_d_pos, axis=1)
-    pmt_pos_triangle = np.concatenate((np.sin(pmt_pos), np.cos(pmt_pos)), axis=1)
-    pmt_pos_mat = PMT_RADIUS * np.array([pmt_pos_triangle[:,0] * pmt_pos_triangle[:,3],
-                                         pmt_pos_triangle[:,0] * pmt_pos_triangle[:,1],
-                                         pmt_pos_triangle[:,2]]).T
-    rela_pos_mat = vertex_d_pos[None,:,:] - pmt_pos_mat[:,None,:]
-    d_arr = np.linalg.norm(rela_pos_mat, axis=2)
-    cos_theta_arr = np.clip((r_arr[None,:]**2 + PMT_RADIUS**2 - d_arr**2)/
-                            (2 * r_arr[None,:] * PMT_RADIUS), -1, 1)
-    theta_arr = np.arccos(cos_theta_arr)
-    return np.stack((d_arr, theta_arr),axis=2)
+    emission_data = np.zeros(len(vertices) * photon_gen, dtype=[
+        ("EventID", "<i4"),
+        ("Time", "<f8"),
+        ("x", "<f8"),
+        ("y", "<f8"),
+        ("z", "<f8"),
+        ("xd", "<f8"),
+        ("yd", "<f8"),
+        ("zd", "<f8")
+    ])
+    rng = np.random.default_rng()
+    emission_data["EventID"] = vertices["EventID"].repeat(photon_gen)
+    emission_data["Time"] = sample_emission_times(len(emission_data))
+    emission_data["x"] = vertices["x"].repeat(photon_gen)
+    emission_data["y"] = vertices["y"].repeat(photon_gen)
+    emission_data["z"] = vertices["z"].repeat(photon_gen)
+    theta = rng.uniform(0, 2 * np.pi, len(emission_data))
+    phi = rng.uniform(0, np.pi, len(emission_data))
+    emission_data["xd"] = np.sin(phi) * np.cos(theta)
+    emission_data["yd"] = np.sin(phi) * np.sin(theta)
+    emission_data["zd"] = np.cos(phi)
+    return emission_data
 
-
-def probe(vertex_pos, photon_gen=PHOTONS_PER_VERTEX, pmt_radius=PMT_RADIUS):
+def simulate(photon_data, pmt_positions):
     """
-    计算从顶点到PMT的光学过程，
-    需要考虑顶点与PMT的几何关系、液闪和水的折射等
-    输入：顶点位置(r, theta)的列表，形状为(..., 2)
-    输出：光子从顶点位置到PMT的时长(ns)，以及顶点产生的光子到达PMT的期望数(个)，形状为(..., 2)
+    模拟光子从顶点到PMT的过程
+    输入：光子数据，长度为顶点产生的光子总数，每个光子包含(EventID, Time, x, y, z, xd, yd, zd)
+    输出：每个到达PMT的光子数据，包含(EventID, PMT_ID, Time)
     """
-    # 以下是一段用平方反比简单估计光子到达PMT的期望数的代码
-    d_arr = np.sqrt(vertex_pos[..., 0]**2 + pmt_radius**2-
-                    2 * vertex_pos[..., 0] * pmt_radius * np.cos(vertex_pos[..., 1]))
-    t_arr = d_arr / (LIGHT_SPEED * LS_REFRACTIVE_INDEX)
-    photon_exp = photon_gen * (PMT_DIAMETER / 4 / d_arr)**2
-    # TODO: 实现对PMT光学过程的计算，记得删除上面的估算代码
-    return np.stack((t_arr, photon_exp), axis=2)
+    results_chunks = []
+    for photons in tqdm(np.array_split(photon_data, 100), desc="Simulating photons"):
+        # TODO: 实现光子到PMT的模拟过程
+        results_chunks.append(np.zeros(len(photons), dtype=[
+            ("EventID", "<i4"),
+            ("ChannelID", "<i4"),
+            ("PETime", "<f8")
+        ]))
+    results = np.concatenate(results_chunks, axis=0)
+    return results
 
 if __name__ == "__main__":
     # 处理命令行
@@ -117,50 +134,25 @@ if __name__ == "__main__":
     parser.add_argument("-o", "--output", dest="opt", type=str, help="Output file")
     args = parser.parse_args()
 
+    # 读取PMT位置数据
     with h5.File(args.geo, "r") as geo:
-        geometry = geo["Geometry"][PMT_CHANNEL_ID]
-        pmt_position = np.radians([geometry["theta"], geometry["phi"]]).T
+        pmt_positions = geo["Geometry"][PMT_CHANNEL_ID]
 
     # 输出
     with h5.File(args.opt, "w") as opt:
-        vertex_d_positions = generate_vertices(args.n)
-        events_indices = np.arange(args.n)
-
-        vertex_s_positions = frame_transform(vertex_d_positions, pmt_position)
-        optical_results = probe(vertex_s_positions)
-        geo_time, photon_expected = optical_results[..., 0], optical_results[..., 1]
-        photon_received = np.random.poisson(photon_expected)
-        photon_gen_times = sample_emission_times(photon_received.sum())
-        pe_indices = np.array(np.meshgrid(events_indices, PMT_CHANNEL_ID,
-                                          indexing='xy')).transpose(1, 2, 0)
-        pe_indices = pe_indices.reshape(-1, 2).repeat(photon_received.reshape(-1), axis=0)
-        pe_time_arr = geo_time.repeat(photon_received.reshape(-1)) + photon_gen_times
+        events_data = generate_events(args.n)
+        optical_result = []
+        photons_data = generate_emission_from_vertices(events_data)
+        results = simulate(photons_data, pmt_positions)
         print("Simulation completed. Writing output file...")
 
         # 创建ParticleTruth数据集
-        particle_data = np.zeros(args.n, dtype=[
-            ("EventID", "<i4"),
-            ("x", "<f8"),
-            ("y", "<f8"),
-            ("z", "<f8"),
-            ("p", "<f8")
-        ])
-        particle_data["EventID"] = events_indices
-        particle_data["x"], particle_data["y"], particle_data["z"] = vertex_d_positions.T
-        particle_data["p"] = MOMENTUM_MEV
-        opt.create_dataset("ParticleTruth", data=particle_data)
+        opt.create_dataset("ParticleTruth", data=events_data)
 
         # 创建PETruth数据集
-        pe_data = np.zeros(len(pe_time_arr), dtype=[
-            ("EventID", "<i4"),
-            ("ChannelID", "<i4"),
-            ("PETime", "<f8")
-        ])
-        pe_data["EventID"], pe_data["ChannelID"] = pe_indices.T
-        pe_data["PETime"] = pe_time_arr
-        opt.create_dataset("PETruth", data=pe_data)
+        opt.create_dataset("PETruth", data=results)
 
-        print(f"Wrote {len(particle_data)} particle events and {len(pe_data)} PE hits")
+        print(f"Wrote {len(events_data)} particle events and {len(results)} PE hits")
 
 ## 多次反射光学模拟
 def is_pmt_hit(origin, direction, pmt_position, radius=PMT_DIAMETER/2):
