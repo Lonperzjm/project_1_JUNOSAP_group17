@@ -1,0 +1,204 @@
+\documentclass{ctexart}
+\usepackage{./environment}
+
+\setCJKmainfont{SimSun}[
+  BoldFont={SimSun},
+  ItalicFont={SimSun}
+]
+
+\btitle{大数据第一阶段大作业实验报告}
+\begin{document}
+\maketitle
+\tableofcontents
+\section{模拟部分}
+\subsection{生成顶点位置}
+在模拟过程中，我们需要在一开始生成4000个顶点的位置和它们的编号，我们尝试了三种不同的方法来生成这些顶点的位置。
+三种方法的代码如下：
+\begin{lstlisting}[language=Python, caption=方法一：通过球坐标系随机生成顶点位置之后转换为笛卡尔坐标系]
+def generate_vertices_sphere(events_count):
+    """
+    通过球坐标系随机生成顶点位置之后转换为笛卡尔坐标系
+    """
+    rng = np.random.default_rng()
+    # r的分布应该按r^2分布，即u^(1/3)
+    u = rng.random(events_count)
+    r = LIQUID_SCINT_RADIUS * (u ** (1/3))
+    # theta的cos值应该均匀分布
+    cos_theta = rng.uniform(-1, 1, events_count)
+    theta = np.arccos(cos_theta)
+    # phi的分布应该均匀分布
+    phi = rng.uniform(0, 2 * np.pi, events_count)
+    # 球坐标系到笛卡尔坐标系的转换
+    x = r * np.sin(theta) * np.cos(phi)
+    y = r * np.sin(theta) * np.sin(phi)
+    z = r * np.cos(theta)
+    return np.column_stack((x, y, z))
+\end{lstlisting}
+\begin{lstlisting}[language=Python, caption=方法二：在嵌套球体的立方体内随机生成顶点位置后选择位于液闪球内的顶点]
+def generate_vertices_sphere(events_count):
+    """
+    通过球坐标系随机生成顶点位置之后转换为笛卡尔坐标系
+    """
+    rng = np.random.default_rng()
+    # r的分布应该按r^2分布，即u^(1/3)
+    u = rng.random(events_count)
+    r = LIQUID_SCINT_RADIUS * (u ** (1/3))
+    # theta的cos值应该均匀分布
+    cos_theta = rng.uniform(-1, 1, events_count)
+    theta = np.arccos(cos_theta)
+    # phi的分布应该均匀分布
+    phi = rng.uniform(0, 2 * np.pi, events_count)
+    # 球坐标系到笛卡尔坐标系的转换
+    x = r * np.sin(theta) * np.cos(phi)
+    y = r * np.sin(theta) * np.sin(phi)
+    z = r * np.cos(theta)
+    return np.column_stack((x, y, z))
+\end{lstlisting}
+\begin{lstlisting}[language=Python, caption=方法三：在第二种方法的基础上动态调整每次生成顶点的数量]
+def generate_vertices_cube_varpool(events_count):
+    """
+    同上，但生成池的系数随着顶点数量的变化而变化，使生成足够有效顶点的概率更高
+    sigma为可调整的系数
+    """
+    sigma = 3
+    rng = np.random.default_rng()
+    accept_prob = np.pi / 6 # 球体积与立方体体积的比值（生成的顶点在球内的概率）
+    vertices = np.array([])
+    while len(vertices) < events_count:
+        need_size = events_count - len(vertices)
+        pool_size = int((need_size + sigma * (need_size * (1 - accept_prob)) ** 0.5) / accept_prob) + 1
+        x, y, z = rng.uniform(-LIQUID_SCINT_RADIUS, LIQUID_SCINT_RADIUS, (3,pool_size))
+        r = np.sqrt(x**2 + y**2 + z**2)
+        mask = r <= LIQUID_SCINT_RADIUS
+        acep_coord = np.column_stack((x[mask], y[mask], z[mask]))
+        if len(vertices) == 0:
+            vertices = acep_coord
+        else:
+            vertices = np.vstack((vertices, acep_coord))
+    if len(vertices) > events_count:
+        vertices = vertices[:events_count]
+    return np.array(vertices)
+\end{lstlisting}
+经过测试后我们选择了效率最高的第三种方法
+\subsection{非齐次泊松过程采样光子的发射时间}
+顶点生成的光子发射时间服从非齐次泊松过程，这个泊松过程的期望为：
+\begin{equation}
+    P(t) \propto \exp(-\frac{t}{\tau_d}) \left(1 - \exp(- \frac{t}{\tau_r})\right)
+\end{equation}
+在模拟过程中，我们需要生成4000*10000个光子的发射时间，对于这个计算，我们同样测试了三种不同的采样方法：
+\begin{lstlisting}[language=Python, caption=方法一：反函数采样法+数值估计CDF]
+def sample_emission_times_inverse_from_pdf(photon_count):
+    """
+    使用逆变换采样法从双指数分布中采样光子发射时间
+    通过数值计算估计双指数分布的CDF
+    """
+    rng = np.random.default_rng()
+    # 预先计算 CDF 表
+    t_max = 15 * TAU_D  # 截断点，足够大
+    t_values = np.linspace(0, t_max, 10000)
+    pdf_values = np.exp(-t_values/TAU_D) * (1 - np.exp(-t_values/TAU_R))
+    # 归一化
+    pdf_values = pdf_values / np.trapz(pdf_values, t_values)
+    cdf_values = np.cumsum(pdf_values) * np.diff(t_values)[0]
+    cdf_values = cdf_values / cdf_values[-1]  # 确保最后值为1
+    
+    # 采样
+    u_samples = np.random.uniform(0, 1, photon_count)
+    return np.interp(u_samples, cdf_values, t_values)
+\end{lstlisting}
+\begin{lstlisting}[language=Python, caption=方法二：反函数采样法+符号计算CDF]
+def sample_emission_times_inverse_from_cdf(photon_count):
+    """
+    使用逆变换采样法从双指数分布中采样光子发射时间
+    通过符号计算得到双指数分布的CDF
+    """
+    rng = np.random.default_rng()
+    def cdf(t, tau_d, tau_r):
+        """
+        双指数分布的累积分布函数（CDF）
+        """
+        return 1 - np.exp(-t/tau_d) + tau_r*np.exp(-t/tau_r - t/tau_d)/tau_d - tau_r*np.exp(-t/tau_d)/tau_d
+    t_values = np.linspace(0, 15 * TAU_D, 10000)
+    cdf_values = cdf(t_values, TAU_D, TAU_R)
+    u_samples = np.random.uniform(0, 1, photon_count)
+    return np.interp(u_samples, cdf_values, t_values)
+\end{lstlisting}
+\begin{lstlisting}[language=Python, caption=方法三：拒绝采样法]
+def sample_emission_times_acep(photon_count):
+    """
+    使用接受-拒绝采样法从双指数分布中采样光子发射时间
+    先从指数下降分布中采样，然后根据上升分布的比例进行接受-拒绝采样
+    """
+    sigma = 3
+    rng = np.random.default_rng()
+    accept_prob = TAU_D / (TAU_D + TAU_R)  # 接受概率，计算过程在下一个代码框
+    t_values = np.array([])
+    while len(t_values) < photon_count:
+        need_size = photon_count - len(t_values)
+        pool_size = int((need_size + sigma * (need_size * (1 - accept_prob)) ** 0.5) / accept_prob) + 1
+        # 从指数分布中采样
+        t_samples = rng.exponential(TAU_D, pool_size)
+        # 接受-拒绝采样
+        u_samples = rng.uniform(0, 1, pool_size)
+        accept_prob_arr = np.exp(-t_samples / TAU_R)
+        accepted_samples = t_samples[u_samples < accept_prob_arr]
+        if len(t_values) == 0:
+            t_values = accepted_samples
+        else:
+            t_values = np.concatenate((t_values, accepted_samples))
+    if len(t_values) > photon_count:
+        t_values = t_values[:photon_count]
+    return t_values
+\end{lstlisting}
+经过测试，在生成光子的数量较小时第三种方法效率较高，但是当数量较大时，第三种方法因为多次采样的原因效率下降明显，
+而第一种方法和第二种方法在大规模采样的时候有更高的采样速率，所以在实际代码中使用了第一种方法。
+\subsection{光学过程模拟}
+光学计算的主体是simulate函数，其中将光学过程分为了三个模块进行计算：
+\begin{enumerate}
+    \item 光子从当前位置传输到液闪球的表面，这个过程发生在光子从顶点生成后或者光子在液闪球内反射后。
+    \item 光子在液闪球表面发生反射或者折射
+    \item 光子在液闪球表面发生折射之后传输到PMT
+\end{enumerate}
+每个光子的数据包含对应的顶点序号、光子的时间、以及光子的位置和方向，其中光子的位置则以液闪球半径为单位。
+\subsubsection{光子在液闪球中的传播}
+光子在液闪球中的传播为直线，其相关参数为光子当前的位置$\mathbf{r}$和光子的方向$\mathbf{n}$，则有方程：
+\begin{equation}
+    \abs{\mathbf{r} + x\mathbf{n}} = 1
+\end{equation}
+解出$x$即可得到光子到达液闪球表面的距离，进而计算出光子到达液闪球表面的时间和光子抵达液闪球表面的位置，具体代码
+为transfer函数。
+\subsubsection{光子在液闪球表面发生反射或者折射}
+光子在液闪球表面有概率发生折射或者反射，反射概率满足：
+\begin{align}
+    &R_s = \abs{\frac{n_1 \cos{\theta_1} - n_2 \cos{\theta_2}}{n_1 \cos{\theta_1} + n_2 \cos{\theta_2}}}^2 \\
+    &R_p = \abs{\frac{n_1 \cos{\theta_2} - n_2 \cos{\theta_1}}{n_1 \cos{\theta_2} + n_2 \cos{\theta_1}}}^2 \\
+    &R = (R_s + R_p) / 2
+\end{align}
+其中$\theta_1$为入射角，$\theta_2$为折射角，$n_1$为入射介质的折射率，$n_2$为折射介质的折射率, $R_s$为s偏振光的反射率，$R_p$为p偏振光的反射率，$R$为非偏振光的反射率。
+而反射光子的方向会发生改变，其满足：
+\begin{equation}
+    \mathbf{n}_r = \mathbf{n} - 2(\mathbf{n} \cdot \mathbf{r})\mathbf{r}
+\end{equation}
+而透射的光子满足：
+\begin{equation}
+    \mathbf{n}_t = \frac{n_1}{n_2}\mathbf{n} - \left(\frac{n_1}{n_2} \cos{\theta_1} - \cos{\theta_2}\right) \mathbf{r}
+\end{equation}
+具体代码为boarder函数。
+\subsubsection{PMT光电子检测}
+经过前两个步骤我们收集到所有透射出液闪球的光子，之后我们需要计算这些光子是否会经过PMT。
+具体来说，我们会按顺序计算其中一个PMT与各光子的距离，如果该距离小于PMT的有效探测范围，则认为该光子被PMT探测到。
+计算光子与PMT的距离的具体方法为：
+\begin{equation}
+    d = \abs{(\mathbf{r}_{pmt} - \mathbf{r}) \times \mathbf{n}}
+\end{equation}
+若该光子被PMT探测到，则记录光子对应的顶点事件、PMT接收到光子的时间，以及该PMT的序号。具体代码为hit\_pmt函数。
+\section{绘图部分}
+绘图部分代码主体由draw.py中的Drawer类实现，主要有三个功能。
+\subsection{绘制顶点数体积密度关于半径的分布}
+在绘制体密度分布图时，主要的问题是如果解决小半径区域的采样不足问题，我们的解决方法是使用对数刻度进行采样，
+将球体划分为多个体积相等的同心球壳，然后分别计算每一个球壳中的顶点数密度。具体代码为draw\_vertex\_density函数。
+\subsection{绘制PE击中时间的直方图}
+这一部分的绘制比较简单，我们通过petruth数据获取所有PMT中光电子的时间，然后直接绘制成直方图便可，具体代码为draw\_pe\_hit\_time函数。
+\subsection{绘制Probe函数}
+\section{数据分析}
+\end{document}

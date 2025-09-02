@@ -1,5 +1,4 @@
 import argparse
-from turtle import distance
 import numpy as np
 import h5py as h5
 from tqdm import tqdm
@@ -13,7 +12,7 @@ LIGHT_SPEED = 2.998e2  # mm/ns, 光速
 PHOTONS_PER_VERTEX = 10000  # 每个顶点产生的光子数（按题目要求）
 PMT_DIAMETER = 508  # mm, PMT直径
 MOMENTUM_MEV = 1.0  # MeV, 顶点动量
-PMT_CHANNEL_ID = np.arange(1) # 考虑的PMT的通道ID的序列, 所有PMT：np.arange(17612)
+PMT_CHANNEL_ID = np.arange(1000) # 考虑的PMT的通道ID的序列, 所有PMT：np.arange(17612)
 
 # 双指数函数参数
 TAU_D = 10.0  # ns, 衰减时间常数
@@ -23,31 +22,31 @@ def sample_emission_times(photon_count):
     """
     光子发射时间采样，服从双指数分布：
     P(t) ∝ exp(-t/τ_d) * (1 - exp(-t/τ_r))
-    一共产生phothon_count个光子的发射时间，返回一个长度为phothon_count的数组
+    一共产生phothon_count个光子的发射时间，返回一个长度为photon_count的数组
     使用逆变换采样法从双指数分布中采样光子发射时间
-    通过数值计算估计双指数分布的CDF
+    通过符号计算得到双指数分布的CDF
     """
     rng = np.random.default_rng()
-    t_max = 15 * TAU_D
-    t_values = np.linspace(0, t_max, 10000)
-    pdf_values = np.exp(-t_values/TAU_D) * (1 - np.exp(-t_values/TAU_R))
-    pdf_values = pdf_values / np.trapz(pdf_values, t_values)
-    cdf_values = np.cumsum(pdf_values) * np.diff(t_values)[0]
-    cdf_values = cdf_values / cdf_values[-1]
-    u_samples = rng.uniform(0, 1, photon_count)
+    def cdf(t, tau_d, tau_r):
+        """
+        双指数分布的累积分布函数（CDF）
+        """
+        return 1 - np.exp(-t/tau_d) + tau_r*np.exp(-t/tau_r - t/tau_d)/tau_d - tau_r*np.exp(-t/tau_d)/tau_d
+    t_values = np.linspace(0, 15 * TAU_D, 10000)
+    cdf_values = cdf(t_values, TAU_D, TAU_R)
+    u_samples = np.random.uniform(0, 1, photon_count)
     return np.interp(u_samples, cdf_values, t_values)
 
 def generate_events(events_count):
     """
     在液闪球内生成数体积密度均匀的顶点
     产生events_count个顶点位置(x,y,z)，返回一个形状为(evnets_count, 3)的数组
-    通过在立方体中均匀采样，然后筛选出位于液闪球内的顶点来实现
+    产生events_count个顶点位置(x,y,z)，返回一个形状为(events_count, 3)的数组
     sigma是一个参数，用于控制采样池的大小，通常取3
     """
     sigma = 3
     rng = np.random.default_rng()
     accept_prob = np.pi / 6 # 球体积与立方体体积的比值（生成的顶点在球内的概率）
-    vertices = np.array([])
     particle_data = np.zeros(events_count, dtype=[
         ("EventID", "<i4"),
         ("x", "<f8"),
@@ -59,6 +58,10 @@ def generate_events(events_count):
     particle_data["p"] = MOMENTUM_MEV
     while size < events_count:
         need_size = events_count - size
+        # 计算采样池大小 pool_size，公式推导如下：
+        # 期望采样 need_size 个顶点，考虑球体积与立方体体积的比值 accept_prob，
+        # pool_size = (need_size + sigma * sqrt(need_size * (1 - accept_prob))) / accept_prob + 1
+        # 其中 sigma 控制采样池的大小，通常取 3
         pool_size = int((need_size + sigma * (need_size * (1 - accept_prob)) ** 0.5) /
                         accept_prob) + 1
         x, y, z = rng.uniform(-LIQUID_SCINT_RADIUS, LIQUID_SCINT_RADIUS, (3, pool_size))
@@ -251,6 +254,7 @@ def simulate(photon_data, pmt_positions, num_reflection):
 
         pos_vec = np.column_stack((photon_arr["x"], photon_arr["y"], photon_arr["z"]))
         dir_vec = np.column_stack((photon_arr["xd"], photon_arr["yd"], photon_arr["zd"]))
+        data_arr = np.column_stack((photon_arr["EventID"], photon_arr["Time"]))
 
         hit_arr = np.array([], dtype=[
             ("EventID", "<i4"),
@@ -258,28 +262,34 @@ def simulate(photon_data, pmt_positions, num_reflection):
             ("PETime", "<f8")
         ])
 
-        for i, pmt in enumerate(pmt_pos):
+        for i, pmt in enumerate(tqdm(pmt_pos, desc="Detecting PMT hits:", unit="PMT")):
             pos_to_pmt = pmt - pos_vec
             cross_product = np.cross(pos_to_pmt, dir_vec)
             distances_arr = np.linalg.norm(cross_product, axis=1)
             hit_mask = np.where(distances_arr <= pmt_detection_radius)[0]
             if np.any(hit_mask):
-                hit_data = photon_arr[hit_mask]
-                hit_times = hit_data["Time"] + np.linalg.norm(pos_to_pmt[hit_mask], axis=1) * (WATER_REFRACTIVE_INDEX * LIQUID_SCINT_RADIUS / LIGHT_SPEED)
+                hit_data = data_arr[hit_mask]
+                hit_times = hit_data[:, 1] + np.linalg.norm(pos_to_pmt[hit_mask], axis=1) * (WATER_REFRACTIVE_INDEX * LIQUID_SCINT_RADIUS / LIGHT_SPEED)
                 pmt_ids = pmt_channels[i]
                 new_hits = np.zeros(len(hit_mask), dtype=[
                     ("EventID", "<i4"),
                     ("ChannelID", "<i4"),
                     ("PETime", "<f8")
                 ])
-                new_hits["EventID"] = hit_data["EventID"]
+                new_hits["EventID"] = hit_data[:, 0]
                 new_hits["ChannelID"] = pmt_ids
                 new_hits["PETime"] = hit_times
                 hit_arr = np.concatenate((hit_arr, new_hits), axis=0)
+                # 光子最多别一个PMT探测到，探测到后从列表中删除
+                pos_vec = np.delete(pos_vec, hit_mask, axis=0)
+                dir_vec = np.delete(dir_vec, hit_mask, axis=0)
+                data_arr = np.delete(data_arr, hit_mask, axis=0)
         return hit_arr
 
     transmitted_photons = np.array([], dtype=photon_data.dtype)
+    print("Start optical simulation...")
     for i in range(num_reflection):
+        print(f"Reflection round: {i+1}/{num_reflection}")
         transfered_photons_arr = transfer(photon_data)
         photon_data, transmit_arr = boarder(transfered_photons_arr)
         transmitted_photons = np.concatenate((transmitted_photons, transmit_arr), axis=0)
