@@ -75,80 +75,142 @@ class Drawer:
         ax.text(0.7, 0.8, f'Mean: {mean_time:.2f} ns\nStd: {std_time:.2f} ns',
                 transform=ax.transAxes, bbox=dict(boxstyle="round", facecolor='white', alpha=0.8))
 
-    def draw_probe(self, fig, ax):
-        """绘制Probe函数R(r,theta)的极坐标图"""
-        PMT_NUM = 200
+    def draw_probe(self, fig, ax, pmt_num=1000, n_bins=50):
+        """绘制Probe函数R(r,theta)的极坐标图
+        
+        Args:
+            fig: matplotlib figure对象
+            ax: matplotlib axis对象（应为极坐标）
+            pmt_num: 使用的PMT数量
+            n_bins: 网格分辨率
+        """
+        # 数据验证
+        if len(self.geo) == 0 or len(self.petruth) == 0 or len(self.simtruth) == 0:
+            ax.text(0.5, 0.5, 'No data available', transform=ax.transAxes, 
+                    ha='center', va='center')
+            return
+        
         # 读取数据
-        PMT_positions = self.geo
+        PMT_positions = self.geo[:pmt_num]  # 限制PMT数量
         PE_data = self.petruth
         Vertices_pos = self.simtruth
-        # 转化坐标
-        PMTs = PMT_positions[:PMT_NUM]
+        
+        # 预分配数组以提高效率
         vertices_transformed = []
-        for pos in tqdm(PMTs, desc="Transforming PMT positions"):
+        
+        for pos in tqdm(PMT_positions, desc="Processing PMT data"):
             channel = pos['ChannelID']
             theta, phi = np.radians(pos['theta']), np.radians(pos['phi'])
+            
+            # PMT位置（球面坐标转直角坐标）
             x0 = LIQUID_SCINT_RADIUS * np.sin(theta) * np.cos(phi)
             y0 = LIQUID_SCINT_RADIUS * np.sin(theta) * np.sin(phi)
             z0 = LIQUID_SCINT_RADIUS * np.cos(theta)
-            PE_seleced = PE_data[PE_data['ChannelID'] == channel]
+            pmt_pos = np.array([x0, y0, z0])
+            
+            # 获取该PMT的PE数据
+            PE_selected = PE_data[PE_data['ChannelID'] == channel]
+            
+            if len(PE_selected) == 0:
+                continue
+                
             for v in Vertices_pos:
-                v_pe_num = np.sum(PE_seleced['EventID'] == v['EventID'])
+                # 检查该顶点在该PMT上是否有PE
+                v_pe_num = np.sum(PE_selected['EventID'] == v['EventID'])
                 if v_pe_num == 0:
                     continue
-                x, y, z = v['x'], v['y'], v['z']
-                radius = np.sqrt(x**2 + y**2 + z**2)
-                theta = np.arccos((x0 * x + y0 * y + z0 * z) / (LIQUID_SCINT_RADIUS * radius))
-                vertices_transformed.append((radius, theta, v_pe_num))
-        n_bins = 50
-
-        r_values = np.linspace(0, 1, n_bins)**(1/2) * LIQUID_SCINT_RADIUS
-        theta_values = np.linspace(0, 2 * np.pi, n_bins)
-        R_grid, Theta_grid = np.meshgrid(r_values, theta_values, indexing='xy')
-        pe_expect = np.zeros_like(R_grid)
-        pe_expect_count = np.zeros_like(R_grid)
-        # 计算每个点的平均PE数
+                    
+                # 顶点位置
+                vertex_pos = np.array([v['x'], v['y'], v['z']])
+                radius = np.linalg.norm(vertex_pos)
+                
+                if radius == 0:  # 避免除零错误
+                    continue
+                    
+                # 计算顶点相对于PMT的角度（这需要重新定义）
+                # 这里可能需要根据具体的物理模型来定义角度
+                cos_angle = np.dot(pmt_pos, vertex_pos) / (LIQUID_SCINT_RADIUS * radius)
+                cos_angle = np.clip(cos_angle, -1, 1)  # 防止数值误差
+                angle = np.arccos(cos_angle)
+                
+                vertices_transformed.append((radius, angle, v_pe_num))
+        
+        if not vertices_transformed:
+            ax.text(0.5, 0.5, 'No valid data points', transform=ax.transAxes, 
+                    ha='center', va='center')
+            return
+        
+        # 创建网格，r 方向的格点按照面积相等划分
+        r_edges = np.sqrt(np.linspace(0, LIQUID_SCINT_RADIUS**2, n_bins + 1))
+        theta_edges = np.linspace(0, np.pi, n_bins + 1)  # 角度范围是 [0, pi]
+        
+        pe_sum = np.zeros((n_bins, n_bins))
+        pe_count = np.zeros((n_bins, n_bins))
+        
+        # 填充网格
         for r, theta, pe_num in vertices_transformed:
-            # 将r和theta转换为网格索引
-            r_idx = np.digitize(r, r_values) - 1
-            theta_idx = np.digitize(theta, theta_values) - 1
-            pe_expect[theta_idx, r_idx] += pe_num
-            pe_expect[n_bins - theta_idx - 1, r_idx] += pe_num
-            pe_expect_count[theta_idx, r_idx] += 1
-            pe_expect_count[n_bins - theta_idx - 1, r_idx] += 1
-        # 计算平均值
-        pe_expect_count[pe_expect_count == 0] = 1
-        pe_expect /= pe_expect_count
-        # 为0值设置一个特殊的小值，用于在图中显示
-        nonzero_mask = pe_expect > 0
-        min_nonzero = np.min(pe_expect[nonzero_mask])
-        pe_expect[pe_expect == 0] = min_nonzero / 10
+            # 安全的索引计算
+            r_idx = np.digitize(r, r_edges) - 1
+            theta_idx = np.digitize(theta, theta_edges) - 1
+            
+            # 边界检查
+            if not (0 <= r_idx < n_bins and 0 <= theta_idx < n_bins):
+                continue
 
-        # 绘制极坐标图
-        ax.set_title('Probe Function R(r, θ)', pad=7)
+            pe_sum[r_idx, theta_idx] += pe_num
+            pe_count[r_idx, theta_idx] += 1
+        
+        # 计算每个网格的体积
+        # V = integral(r^2 * sin(theta) * dr * dtheta * dphi)
+        # dphi = 2*pi (由于对称性)
+        # V_ij = 2*pi * integral_{r_i}^{r_{i+1}}(r^2 dr) * integral_{theta_j}^{theta_{j+1}}(sin(theta) dtheta)
+        # V_ij = 2*pi * [1/3 * r^3]_{r_i}^{r_{i+1}} * [-cos(theta)]_{theta_j}^{theta_{j+1}}
+        r_i_cubed = r_edges[:-1]**3
+        r_i1_cubed = r_edges[1:]**3
+        cos_theta_j = np.cos(theta_edges[:-1])
+        cos_theta_j1 = np.cos(theta_edges[1:])
+        
+        # 使用广播计算体积矩阵
+        volume = (2/3) * np.pi * (r_i1_cubed - r_i_cubed)[:, np.newaxis] * (cos_theta_j - cos_theta_j1)
+        
+        # 计算 PE 体密度
+        pe_density = np.zeros_like(pe_sum)
+        mask = volume > 0
+        pe_density[mask] = pe_sum[mask] / volume[mask]
+        
+        # 处理零值用于对数显示
+        if np.any(pe_density > 0):
+            min_positive = np.min(pe_density[pe_density > 0])
+            pe_density[pe_density == 0] = min_positive / 100
+        else:
+            pe_density.fill(1e-9)  # 如果没有正值，设置一个默认值
+        
+        # 创建用于绘图的网格
+        # 为了对称显示，我们将 theta 扩展到 [0, 2*pi]
+        theta_plot = np.concatenate([theta_edges, 2 * np.pi - theta_edges[::-1][1:]])
+        pe_density_plot = np.hstack([pe_density, pe_density[:, ::-1]])
+        
+        Theta_grid, R_grid = np.meshgrid(theta_plot, r_edges)
+        
+        # 绘制
+        ax.set_title('Probe Function - PE Volume Density ρ(r, θ)', pad=7)
         ax.set_rgrids([])
         ax.grid(False)
-
-        im = ax.pcolormesh(Theta_grid, R_grid, pe_expect,
-                        cmap='rainbow', norm=LogNorm(), shading='gouraud')
-        cbar = plt.colorbar(im, ax=ax, label='Average PE Count (log scale)',
-                            shrink=0.8, pad=0.1)
-        cbar.ax.set_yscale('log')
-        # 添加说明：最暗的颜色表示0或极小值
-        ax.text(0.95, 1, 'Purple: zero or very low PE',
+        
+        try:
+            im = ax.pcolormesh(Theta_grid, R_grid, pe_density_plot,
+                              cmap='rainbow', norm=LogNorm(), shading='flat')
+            cbar = plt.colorbar(im, ax=ax, label='PE Volume Density (mm⁻³)',
+                               shrink=0.8, pad=0.1)
+        except ValueError as e:
+            ax.text(0.5, 0.5, f'Plotting error: {str(e)}', transform=ax.transAxes, 
+                    ha='center', va='center')
+            return
+        
+        # 添加参考线和说明
+        ax.text(0.95, 1, f'PMTs: {len(PMT_positions)}\nBins: {n_bins}×{n_bins}',
                transform=ax.transAxes, fontsize=8, va='top',
                bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
-
-        # 添加半圆虚线
-        theta_semicircle = np.linspace(0, np.pi, 100)  # 半圆角度
-        r_semicircle = np.full_like(theta_semicircle, LIQUID_SCINT_RADIUS * 0.4)
-        ax.plot(theta_semicircle, r_semicircle, 'k--', linewidth=2, alpha=0.7)
-
-        # 添加径向线
-        theta_radial = np.pi * 3 / 4  # 135度角
-        r_radial = np.linspace(0, LIQUID_SCINT_RADIUS, 100)
-        theta_radial_array = np.full_like(r_radial, theta_radial)
-        ax.plot(theta_radial_array, r_radial, 'k:', linewidth=2, alpha=0.7)
 
 if __name__ == "__main__":
     import argparse

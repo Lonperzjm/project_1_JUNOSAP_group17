@@ -200,5 +200,6 @@ def sample_emission_times_acep(photon_count):
 \subsection{绘制PE击中时间的直方图}
 这一部分的绘制比较简单，我们通过petruth数据获取所有PMT中光电子的时间，然后直接绘制成直方图便可，具体代码为draw\_pe\_hit\_time函数。
 \subsection{绘制Probe函数}
-\section{数据分析}
+Probe函数的绘制需要先将各顶点事件根据PMT的位置进行坐标系的转换，以便能收集到更多的数据，然后再将半径和角度信息进行网格化处理，在磁基础上统计
+每个格中的光电子数密度。
 \end{document}

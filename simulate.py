@@ -12,7 +12,7 @@ LIGHT_SPEED = 2.998e2  # mm/ns, 光速
 PHOTONS_PER_VERTEX = 10000  # 每个顶点产生的光子数（按题目要求）
 PMT_DIAMETER = 508  # mm, PMT直径
 MOMENTUM_MEV = 1.0  # MeV, 顶点动量
-PMT_CHANNEL_ID = np.arange(1000) # 考虑的PMT的通道ID的序列, 所有PMT：np.arange(17612)
+PMT_CHANNEL_ID = np.arange(17612) # 考虑的PMT的通道ID的序列, 所有PMT：np.arange(17612)
 
 # 双指数函数参数
 TAU_D = 10.0  # ns, 衰减时间常数
