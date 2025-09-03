@@ -133,9 +133,9 @@ data.h5
 figures.pdf
 test.pdf
 report/report.aux
-report/report.toc
-report/report.synctex.gz
-report/report.out
 report/report.fdb_latexmk
 report/report.fls
+report/report.out
+report/report.synctex.gz
+report/report.toc
 report/report.xdv
