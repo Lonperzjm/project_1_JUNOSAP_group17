@@ -1,0 +1,84 @@
+\ProvidesPackage{environment}
+
+\RequirePackage{fancyhdr}
+\RequirePackage{amsmath}
+\RequirePackage{amssymb}
+\RequirePackage{amsfonts}
+\RequirePackage{caption}
+\RequirePackage{geometry}
+\RequirePackage{hyperref}
+\RequirePackage{physics}
+\RequirePackage{graphicx}
+\RequirePackage{siunitx}
+\RequirePackage{float}
+\RequirePackage{mathtools}
+\RequirePackage{times}
+\RequirePackage{tikz}
+\RequirePackage{pgfplots}
+\RequirePackage{pgfmath}
+\RequirePackage{xfp}
+\RequirePackage{listings}
+\RequirePackage{xcolor}
+
+\hypersetup{colorlinks=true,linkcolor=blue,citecolor=blue,filecolor=blue,urlcolor=blue}
+
+% 设置页面尺寸
+\setlength\paperwidth{210mm}
+\setlength\paperheight{276mm}
+\geometry{a4paper}
+\lineskip 1pt
+\normallineskip 1pt
+\setlength{\parindent}{0pt}
+
+% 定义页眉格式
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\leftmark}
+\fancyhead[C]{}
+\fancyhead[R]{\thepage}
+
+% 提供一个命令来设置加粗标题
+\newcommand{\btitle}[1]{
+    \renewcommand{\leftmark}{#1}
+    \title{\textbf{#1}}
+    \author{Group17:钟其燊，张建明，刘子菡}
+    \date{\today}  
+}
+
+\newcounter{questions}
+\renewcommand\thequestions{\alph{questions}}
+
+\newcommand{\sbs}[1]{
+    \subsection*{\bf{#1}}
+    \setcounter{questions}{1}
+}
+
+\newcommand{\qs}{
+    \subsubsection*{\bf{(\thequestions)}}
+    \stepcounter{questions}
+}
+
+%科学计数法
+\newcommand{\kx}[1]{
+    \times 10^{#1}
+}
+
+%括号平方
+\newcommand{\kp}[3]{
+    \qty(\frac{#1}{#2})^{#3}
+}
+
+% 设置代码样式
+\lstset{
+    language=Python,
+    backgroundcolor=\color{gray!10},
+    basicstyle=\ttfamily\small,
+    keywordstyle=\color{blue},
+    commentstyle=\color{green!60!black},
+    stringstyle=\color{red},
+    numbers=left,
+    numberstyle=\tiny,
+    numbersep=5pt,
+    frame=single,
+    breaklines=true
+}
